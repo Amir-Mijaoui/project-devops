@@ -42,20 +42,34 @@ pipeline {
                         env.PIPELINE_FLUX = "Branche ${env.BRANCH_NAME ?: 'unknown'}"
                     }
                     echo "Flux detecte : ${env.PIPELINE_FLUX}"
-                }
-                bat '''
-                    @echo off
-                    echo Checking environment tools... > setup.log
-                    docker --version >> setup.log 2>&1 || exit /b 1
-                    docker info --format "Docker Server Version: {{.ServerVersion}}" >> setup.log 2>&1 || exit /b 1
-                    git --version >> setup.log 2>&1 || exit /b 1
-                    if exist "%GIT_BASH%" (
-                        "%GIT_BASH%" --version >> setup.log 2>&1
-                    ) else (
-                        echo WARNING: Git Bash not found at %GIT_BASH%, will try PATH bash >> setup.log
+
+                    runCmd(
+                        '''
+                        @echo off
+                        echo Checking environment tools... > setup.log
+                        docker --version >> setup.log 2>&1 || exit /b 1
+                        docker info --format "Docker Server Version: {{.ServerVersion}}" >> setup.log 2>&1 || exit /b 1
+                        git --version >> setup.log 2>&1 || exit /b 1
+                        if exist "%GIT_BASH%" (
+                            "%GIT_BASH%" --version >> setup.log 2>&1
+                        ) else (
+                            echo WARNING: Git Bash not found at %GIT_BASH%, will try PATH bash >> setup.log
+                        )
+                        type setup.log
+                        ''',
+                        '''
+                        set -e
+                        {
+                            echo "Checking environment tools..."
+                            docker --version
+                            docker info --format "Docker Server Version: {{.ServerVersion}}"
+                            git --version
+                            bash --version | head -n 1
+                        } > setup.log 2>&1
+                        cat setup.log
+                        '''
                     )
-                    type setup.log
-                '''
+                }
             }
         }
 
@@ -63,26 +77,16 @@ pipeline {
             parallel {
                 stage('Build Runtime 18') {
                     steps {
-                        bat '''
-                            @echo off
-                            echo Building %IMAGE_18% with RUNTIME_VERSION=18...
-                            docker build --build-arg RUNTIME_VERSION=18 -t %IMAGE_18% . > build_v18.log 2>&1
-                            set BUILD_RC=%ERRORLEVEL%
-                            type build_v18.log
-                            exit /b %BUILD_RC%
-                        '''
+                        script {
+                            buildImage('18', env.IMAGE_18, 'build_v18.log')
+                        }
                     }
                 }
                 stage('Build Runtime 20') {
                     steps {
-                        bat '''
-                            @echo off
-                            echo Building %IMAGE_20% with RUNTIME_VERSION=20...
-                            docker build --build-arg RUNTIME_VERSION=20 -t %IMAGE_20% . > build_v20.log 2>&1
-                            set BUILD_RC=%ERRORLEVEL%
-                            type build_v20.log
-                            exit /b %BUILD_RC%
-                        '''
+                        script {
+                            buildImage('20', env.IMAGE_20, 'build_v20.log')
+                        }
                     }
                 }
             }
@@ -92,7 +96,8 @@ pipeline {
             steps {
                 echo '=== [4/6] Run (Docker) ==='
                 script {
-                    bat '''
+                    runCmd(
+                        '''
                         @echo off
                         docker rm -f %CONTAINER_NAME% >nul 2>&1 || exit /b 0
                         docker run -d --name %CONTAINER_NAME% -p 127.0.0.1::3000 %IMAGE_20% > docker_run.log 2>&1
@@ -100,16 +105,28 @@ pipeline {
                         type docker_run.log
                         if not %RUN_RC%==0 exit /b %RUN_RC%
                         docker ps --filter "name=%CONTAINER_NAME%" >> docker_run.log 2>&1
-                    '''
-                    def portMapping = bat(
-                        script: "@docker port ${env.CONTAINER_NAME} 3000/tcp",
-                        returnStdout: true
+                        ''',
+                        '''
+                        set -e
+                        docker rm -f "${CONTAINER_NAME}" >/dev/null 2>&1 || true
+                        docker run -d --name "${CONTAINER_NAME}" -p 3000 "${IMAGE_20}" > docker_run.log 2>&1
+                        cat docker_run.log
+                        docker ps --filter "name=${CONTAINER_NAME}" >> docker_run.log 2>&1
+                        '''
+                    )
+
+                    def portMapping = runCmd(
+                        "@docker port ${env.CONTAINER_NAME} 3000/tcp",
+                        "docker port \"${env.CONTAINER_NAME}\" 3000/tcp | head -n 1",
+                        true
                     ).trim()
                     def mappedPort = portMapping.tokenize(':').last().trim()
                     if (!mappedPort || !mappedPort.isInteger()) {
                         error("Impossible de determiner le port Docker mappe depuis: '${portMapping}'")
                     }
-                    env.APP_URL = "http://127.0.0.1:${mappedPort}"
+
+                    def targetHost = (isUnix() && fileExists('/.dockerenv')) ? 'host.docker.internal' : '127.0.0.1'
+                    env.APP_URL = "http://${targetHost}:${mappedPort}"
                     echo "Conteneur ${env.CONTAINER_NAME} demarre sur ${env.APP_URL}"
                 }
             }
@@ -118,12 +135,22 @@ pipeline {
         stage('Smoke Test') {
             steps {
                 echo '=== [5/6] Smoke Test ==='
-                bat '''
-                    @echo off
-                    set "BASH_EXE=bash"
-                    if exist "%GIT_BASH%" set "BASH_EXE=%GIT_BASH%"
-                    "%BASH_EXE%" -c "set -o pipefail; ./smoke_test.sh '%APP_URL%' 2>&1 | tee smoke_result.txt"
-                '''
+                script {
+                    runCmd(
+                        '''
+                        @echo off
+                        set "BASH_EXE=bash"
+                        if exist "%GIT_BASH%" set "BASH_EXE=%GIT_BASH%"
+                        "%BASH_EXE%" -c "set -o pipefail; ./smoke_test.sh '%APP_URL%' 2>&1 | tee smoke_result.txt"
+                        ''',
+                        '''
+                        #!/usr/bin/env bash
+                        set -o pipefail
+                        chmod +x ./smoke_test.sh
+                        ./smoke_test.sh "${APP_URL}" 2>&1 | tee smoke_result.txt
+                        '''
+                    )
+                }
             }
         }
 
@@ -131,7 +158,7 @@ pipeline {
             steps {
                 echo '=== [6/6] Archive Artifacts ==='
                 script {
-                    def gitCommit = bat(script: '@git rev-parse --short HEAD', returnStdout: true).trim()
+                    def gitCommit = runCmd('@git rev-parse --short HEAD', 'git rev-parse --short HEAD', true).trim()
                     def reportContent = """========================================
 JENKINS PIPELINE STATUS REPORT
 ========================================
@@ -160,21 +187,34 @@ Status        : SUCCESS (All 6 stages passed)
             echo '=== [Cleanup] Arret et suppression conteneur/images temporaires ==='
             script {
                 if (currentBuild.currentResult != 'SUCCESS') {
-                    bat '''
+                    runCmd(
+                        '''
                         @echo off
                         docker logs %CONTAINER_NAME% > container_failure.log 2>&1 || exit /b 0
-                    '''
+                        ''',
+                        '''
+                        docker logs "${CONTAINER_NAME}" > container_failure.log 2>&1 || true
+                        '''
+                    )
                     archiveArtifacts artifacts: '*.txt, *.log', allowEmptyArchive: true
                 }
+                runCmd(
+                    '''
+                    @echo off
+                    docker stop %CONTAINER_NAME% >nul 2>&1
+                    docker rm -f %CONTAINER_NAME% >nul 2>&1
+                    docker rmi -f %IMAGE_18% >nul 2>&1
+                    docker rmi -f %IMAGE_20% >nul 2>&1
+                    exit /b 0
+                    ''',
+                    '''
+                    docker stop "${CONTAINER_NAME}" >/dev/null 2>&1 || true
+                    docker rm -f "${CONTAINER_NAME}" >/dev/null 2>&1 || true
+                    docker rmi -f "${IMAGE_18}" >/dev/null 2>&1 || true
+                    docker rmi -f "${IMAGE_20}" >/dev/null 2>&1 || true
+                    '''
+                )
             }
-            bat '''
-                @echo off
-                docker stop %CONTAINER_NAME% >nul 2>&1
-                docker rm -f %CONTAINER_NAME% >nul 2>&1
-                docker rmi -f %IMAGE_18% >nul 2>&1
-                docker rmi -f %IMAGE_20% >nul 2>&1
-                exit /b 0
-            '''
         }
         success {
             echo "Pipeline termine avec succes (${env.PIPELINE_FLUX})."
@@ -183,4 +223,30 @@ Status        : SUCCESS (All 6 stages passed)
             echo 'Pipeline en echec. Consultez les artefacts logs archives.'
         }
     }
+}
+
+def runCmd(String winCmd, String unixCmd, boolean returnOut = false) {
+    if (isUnix()) {
+        return sh(script: unixCmd.stripIndent().trim(), returnStdout: returnOut)
+    }
+    return bat(script: winCmd.stripIndent().trim(), returnStdout: returnOut)
+}
+
+def buildImage(String runtimeVersion, String imageName, String logFile) {
+    runCmd(
+        """
+        @echo off
+        echo Building ${imageName} with RUNTIME_VERSION=${runtimeVersion}...
+        docker build --build-arg RUNTIME_VERSION=${runtimeVersion} -t ${imageName} . > ${logFile} 2>&1
+        set BUILD_RC=%ERRORLEVEL%
+        type ${logFile}
+        exit /b %BUILD_RC%
+        """,
+        """
+        set -e
+        echo "Building ${imageName} with RUNTIME_VERSION=${runtimeVersion}..."
+        docker build --build-arg RUNTIME_VERSION=${runtimeVersion} -t "${imageName}" . > "${logFile}" 2>&1 || { cat "${logFile}"; exit 1; }
+        cat "${logFile}"
+        """
+    )
 }
