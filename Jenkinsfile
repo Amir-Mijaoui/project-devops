@@ -15,8 +15,7 @@ pipeline {
         IMAGE_20        = "${IMAGE_BASE}:node20-${IMAGE_TAG}"
         CONTAINER_NAME  = "project-devops-smoke-${env.BUILD_NUMBER}"
         GIT_BASH        = 'C:\\Program Files\\Git\\bin\\bash.exe'
-        PATH+DOCKER_USR = "${env.LOCALAPPDATA ?: 'C:\\Users\\amirm\\AppData\\Local'}\\Programs\\DockerDesktop\\resources\\bin"
-        PATH+DOCKER_SYS = 'C:\\Program Files\\Docker\\Docker\\resources\\bin'
+        PATH            = "C:\\Users\\amirm\\AppData\\Local\\Programs\\DockerDesktop\\resources\\bin;${env.PATH}"
     }
 
     stages {
