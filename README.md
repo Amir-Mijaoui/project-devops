@@ -21,3 +21,4 @@ Chaque exécution enchaîne les étapes suivantes :
 2. **Matrice de Build Parallèle (`Parallel Build`) :** Compilation et tests simultanés sur deux environnements distincts (**Node.js 18** et **Node.js 20**) pour garantir la compatibilité multi-versions (`build_v18.log`, `build_v20.log`).
 3. **Construction & Test de Fumée Docker (`Docker Build & Smoke Test`) :** Construction de l'image applicative, lancement d'un conteneur de test et vérification de la disponibilité HTTP (`docker_run.log`, `smoke_result.txt`).
 4. **Génération de Rapport & Archivage (`Archive Artifacts`) :** Production d'un rapport de synthèse (`pipeline_report.txt`) et archivage systématique des **6 artefacts** dans Jenkins à l'issue de chaque build.
+CI/CD verification test
