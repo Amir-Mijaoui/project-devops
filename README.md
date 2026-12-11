@@ -24,3 +24,5 @@ Chaque exécution enchaîne les étapes suivantes :
 CI/CD verification test
 
 Test rapide avant video
+
+Test rapide avant video
